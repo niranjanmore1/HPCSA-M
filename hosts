@@ -1,0 +1,10 @@
+[slurm_controller]
+192.168.76.244 ansible_connection=ssh ansible_user=root ansible_password=root ansible_ssh_common_args='-o StrictHostKeyChecking=no'
+
+[slurm_compute]
+192.168.76.238 ansible_connection=ssh ansible_user=root ansible_password=root ansible_ssh_common_args='-o StrictHostKeyChecking=no'
+192.168.76.161 ansible_connection=ssh ansible_user=root ansible_password=root ansible_ssh_common_args='-o StrictHostKeyChecking=no'
+192.168.76.231 ansible_connection=ssh ansible_user=root ansible_password=root ansible_ssh_common_args='-o StrictHostKeyChecking=no'
+192.168.76.83 ansible_connection=ssh ansible_user=root ansible_password=root ansible_ssh_common_args='-o StrictHostKeyChecking=no'
+192.168.76.52 ansible_connection=ssh ansible_user=root ansible_password=123 ansible_ssh_common_args='-o StrictHostKeyChecking=no'
+192.168.76.214 ansible_connection=ssh ansible_user=root ansible_password=root ansible_ssh_common_args='-o StrictHostKeyChecking=no'

@@ -1,0 +1,399 @@
+---
+- name: Slurm Installation - Common Steps (Source Build)
+  hosts: all
+  become: true
+  vars:
+    source_dir: "/opt/slurm-{{ slurm_version }}"
+    
+  tasks:
+    - name: Install Required Dependencies 
+      apt:
+        name:
+          - build-essential
+          - munge
+          - libmunge-dev
+          - libmunge2
+          - libmysqlclient-dev
+          - libssl-dev
+          - libpam0g-dev
+          - libnuma-dev
+          - perl
+          - mailutils
+          - gcc
+          - make
+          - autoconf
+          - automake
+          - libtool
+          - pkg-config
+          - bzip2
+          - libhwloc-dev
+          - libhttp-parser-dev
+          - libjson-c-dev
+          - rdma-core
+          - libibumad-dev
+          - libibmad-dev
+          - libfreeipmi-dev
+          - libipmimonitoring-dev
+          - libjwt-dev
+        update_cache: yes
+        state: present
+
+    - name: Download SLURM 
+      get_url:
+        url: "{{ slurm_url }}"
+        dest: "/opt/slurm-{{ slurm_version }}.tar.bz2"
+        mode: '0644'
+
+    - name: Extract SLURM
+      unarchive:
+        src: "/opt/slurm-{{ slurm_version }}.tar.bz2"
+        dest: /opt/
+        remote_src: yes
+    
+    - name: Create slurm service group
+      group:
+        name: slurm
+        gid: 64030
+        system: true
+        state: present
+
+    - name: Create slurm service user
+      user:
+        name: slurm
+        group: slurm
+        home: /var/lib/slurm
+        shell: /bin/bash
+        system: true
+        state: present
+        uid: 64030
+    
+    - name: Assigne ownership
+      file:
+        path: "/opt/slurm-{{ slurm_version }}"
+        owner: slurm
+        group: slurm 
+        recurse: true
+        state: directory
+
+    - name: Configure SLURM 
+      command: ./configure --prefix={{ slurm_install_dir }}/ --sysconfdir={{ slurm_install_dir }}/ 
+      args:
+        chdir: "{{ source_dir }}"
+        creates: "{{ source_dir }}/config.status"
+
+    - name: Compile SLURM make
+      command: make -j {{ ansible_processor_vcpus }}
+      args:
+        chdir: "{{ source_dir }}"
+        creates: "{{ source_dir }}/src/slurmd/slurmd"
+
+    - name: Install SLURM make install
+      command: make install
+      args:
+        chdir: "{{ source_dir }}"
+        creates: "{{ slurm_install_dir }}/bin/srun"
+
+    - name: Create Required Directories 
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - /etc/slurm
+        - /etc/slurm-llnl
+
+    - name: Update /etc/hosts with Cluster Configuration
+      blockinfile:
+        path: /etc/hosts
+        block: |
+          {{ groups['slurm_controller'][0] }} controller
+          {% for host in groups['slurm_compute'] %}
+          {{ host }} node{{ loop.index }}
+          {% endfor %}
+        marker: "# {mark} ANSIBLE MANAGED CLUSTER BLOCK"
+
+- name: Controller Node Specific Steps
+  hosts: slurm_controller
+  become: true
+  vars:
+    source_dir: "/opt/slurm-{{ slurm_version }}"
+    
+  tasks:
+    - name: Create and Configure Munge Key 
+      command: /usr/sbin/create-munge-key -f
+      args:
+        creates: /etc/munge/munge.key
+  
+    - name: Set Munge Permissions 
+      file:
+        path: /etc/munge/munge.key
+        owner: munge
+        group: munge
+        mode: '0400'
+
+    - name: Install and Configure MariaDB 
+      apt:
+        name: mariadb-server
+        state: present
+
+    - name: Install Python MySQL dependencies (Fixes Ansible Error)
+      apt:
+        name:
+          - python3-pymysql
+        state: present
+
+    - name: Start and Enable MySQL 
+      service:
+        name: mysql
+        state: started
+        enabled: yes
+
+          #    - name: Bootstrap MySQL Root Password (Fixes Access Denied)
+          # shell: mysql -u root -e "use mysql;SET PASSWORD FOR 'root'@'localhost' = PASSWORD('redhat');; FLUSH PRIVILEGES;"
+          # ignore_errors: yes
+    - name: Setup Database and Users via SQL (Bypass Ansible Auth Issues)
+      shell: |
+        mysql -u root -p"root" -e "CREATE DATABASE IF NOT EXISTS slurm_acct_db;"
+        mysql -u root -p"root" -e "CREATE USER IF NOT EXISTS 'root'@'{{ groups['slurm_controller'][0] }}' IDENTIFIED BY 'root';"
+        mysql -u root -p"root" -e "CREATE USER IF NOT EXISTS 'root'@'localhost' IDENTIFIED BY 'root';"
+        mysql -u root -p"root" -e "CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY 'root';"
+        mysql -u root -p"root" -e "CREATE USER IF NOT EXISTS 'root'@'controller' IDENTIFIED BY 'root';"
+        mysql -u root -p"root" -e "GRANT ALL PRIVILEGES ON *.* TO 'root'@'{{ groups['slurm_controller'][0] }}';"
+        mysql -u root -p"root" -e "GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost';"
+        mysql -u root -p"root" -e "GRANT ALL PRIVILEGES ON *.* TO 'root'@'%';"
+        mysql -u root -p"root" -e "GRANT ALL PRIVILEGES ON *.* TO 'root'@'controller';"
+        mysql -u root -p"root" -e "FLUSH PRIVILEGES;"
+      no_log: false
+
+        #    - name: Configure MySQL Users
+        #      mysql_user:
+        #        name: "{{ slurm_db_user }}"
+        #        password: "{{ slurm_db_pass }}"
+        #        check_implicit_admin: yes
+        #        login_unix_socket: /var/run/mysqld/mysqld.sock
+        #        login_host: 127.0.0.1
+        #        login_user: root
+        #        login_password: "{{ mysql_root_pass }}"
+        #        host: "{{ item }}"
+        #        priv: "*.*:ALL"
+        #        state: present
+        #      loop:
+        #        - "{{ groups['slurm_controller'][0] }}"
+        #        - localhost
+        #        - "%"
+
+    - name: Configure SLURM
+      copy:
+        src: "{{ source_dir }}/etc/slurm.conf.example"
+        dest: "{{ source_dir }}/etc/slurm.conf"
+        remote_src: yes
+
+    - name: Deploy Custom slurm.conf
+      template:
+        src: templates/slurm.conf.j2
+        dest: "{{ source_dir }}/etc/slurm.conf"
+        backup: yes
+
+          #    - name: Copy cgroup.conf 
+          #      copy:
+          #        src: "{{ source_dir }}/etc/cgroup.conf.example"
+          #        dest: "{{ source_dir }}/etc/cgroup.conf"
+          #        remote_src: yes
+
+    - name: Configure SLURM Database file 
+      template:
+        src: templates/slurmdbd.conf.j2
+        dest: "{{ source_dir }}/etc/slurmdbd.conf"
+        mode: '0600'
+
+    - name: Copy SLURM Config to /etc/slurm 
+      copy:
+        src: "{{ source_dir }}/etc/{{ item }}"
+        dest: "/etc/slurm/{{ item }}"
+        remote_src: yes
+      loop:
+        - slurm.conf
+          #        - cgroup.conf
+        - slurmdbd.conf
+
+    - name: Copy SLURM Config to /etc/slurm-llnl 
+      copy:
+        src: "{{ source_dir }}/etc/{{ item }}"
+        dest: "/etc/slurm-llnl/{{ item }}"
+        remote_src: yes
+      loop:
+        - slurm.conf
+          #        - cgroup.conf
+
+    - name: Setup Service Files 
+      copy:
+        src: "{{ source_dir }}/etc/{{ item }}"
+        dest: /etc/systemd/system/
+        remote_src: yes
+      loop:
+        - slurmctld.service
+        - slurmd.service
+        - slurmdbd.service
+
+    - name: Create State Save Location
+      file:
+        path: /var/spool/slurmctld
+        state: directory
+
+    - name: Create State ctld Save Location
+      file:
+        path: /var/spool/slurm/ctld
+        state: directory
+    
+    - name: Create State log Save Location
+      file:
+        path: /var/log/slurm
+        state: directory
+        
+    - name: Configure Environment (Add to $HOME/.bashrc)
+      blockinfile:
+        path: "{{ ansible_env.HOME }}/.bashrc"
+        block: |
+          export PATH="{{ slurm_install_dir }}/bin/:$PATH"
+          export PATH="{{ slurm_install_dir }}/sbin/:$PATH"
+          export LD_LIBRARY_PATH="{{ slurm_install_dir }}/lib/:$LD_LIBRARY_PATH"
+
+    - name: Start and Enable Services 
+      systemd:
+        name: "{{ item }}"
+        state: restarted
+        enabled: yes
+        daemon_reload: yes
+      loop:
+        - munge
+        - slurmdbd
+        - slurmctld
+        - slurmd 
+
+    # Fetch configs to distribute to compute nodes
+    - name: Fetch Munge Key
+      fetch:
+        src: /etc/munge/munge.key
+        dest: /tmp/munge.key
+        flat: yes
+
+    - name: Fetch SLURM Configs
+      fetch:
+        src: "{{ item }}"
+        dest: "{{ item | basename }}"
+        flat: yes
+      loop:
+        - /etc/slurm/slurm.conf
+          #        - /etc/slurm/cgroup.conf
+
+- name: Compute Node Specific Steps
+  hosts: slurm_compute
+  tags: computes
+  become: true
+  vars:
+    source_dir: "/opt/slurm-{{ slurm_version }}"
+
+  tasks:
+    - name: Copy Munge Key from /tmp 
+      copy:
+        src: /tmp/munge.key
+        dest: /etc/munge/munge.key
+        owner: munge
+        group: munge
+        mode: '0400'
+
+    - name: Set Munge Permissions 
+      file:
+        path: "{{ item }}"
+        owner: munge
+        group: munge
+        mode: '0700'
+        state: directory
+      loop:
+        - /etc/munge
+        - /var/log/munge
+
+    - name: Enable and Start Munge 
+      systemd:
+        name: munge
+        state: started
+        enabled: yes
+
+    - name: Copy SLURM Configuration
+      copy:
+        src: "{{ item | basename }}"
+        dest: "{{ source_dir }}/etc/{{ item | basename }}"
+      loop:
+        - /tmp/slurm.conf
+          #        - /tmp/cgroup.conf
+
+    - name: Copy SLURM Configuration
+      copy:
+        src: "{{ item | basename }}"
+        dest: "/etc/slurm/{{ item | basename }}"
+      loop:
+        - /tmp/slurm.conf
+          #        - /tmp/cgroup.conf
+
+    - name: Copy SLURM Configuration
+      copy:
+        src: "{{ item | basename }}"
+        dest: "/etc/slurm-llnl/{{ item | basename }}"
+      loop:
+        - /tmp/slurm.conf
+          #        - /tmp/cgroup.conf
+
+    - name: Disable Firewall 
+      systemd:
+        name: ufw
+        state: stopped
+        enabled: no
+
+    - name: iptables Flush 
+      command: iptables -F
+      ignore_errors: yes
+    
+    - name: Create State Save Location
+      file:
+        path: /var/spool/slurm/d
+        state: directory
+
+    - name: Setup Service Files 
+      copy:
+        src: "{{ source_dir }}/etc/slurmd.service"
+        dest: /etc/systemd/system/slurmd.service
+        remote_src: yes
+
+          #    - name: Configure cgroup (Copy to local)
+          #      copy:
+          #        src: /tmp/cgroup.conf
+          #        dest: "{{ source_dir }}/cgroup.conf"
+
+    - name: Start and Enable Services 
+      systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: yes
+        daemon_reload: yes
+      loop:
+        - munge
+        - slurmd
+
+- name: Setup SSH Trust (Controller -> Computes)
+  hosts: slurm_controller
+  become: true
+  tasks:
+    - name: Generate SSH Key (No Passphrase)
+      shell: ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N "" -q
+      args:
+        creates: ~/.ssh/id_ed25519
+
+- name: Distribute SSH Key to Compute Nodes
+  hosts: slurm_compute
+  become: true
+  tasks:
+    - name: Add Controller Public Key to Authorized Keys
+      authorized_key:
+        user: root
+        state: present
+        key: "{{ lookup('file', '~/.ssh/id_ed25519.pub') }}"
